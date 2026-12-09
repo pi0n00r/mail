@@ -3,6 +3,11 @@
   - SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
   - SPDX-FileCopyrightText: 2013-2016 ownCloud, Inc.
   - SPDX-License-Identifier: AGPL-3.0-only
+  - AI-NOTICE:Schema-Version=0.1
+  - AI-NOTICE:License=AGPL-3.0-only
+  - AI-NOTICE:Project=mail
+  - AI-NOTICE:Repository=https://github.com/pi0n00r/mail
+  - AI-NOTICE:Network-Service=AGPL §13 applies when this file is part of a network-exposed service
 -->
 <info xmlns:xsi= "http://www.w3.org/2001/XMLSchema-instance"
       xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
@@ -34,7 +39,7 @@ The rating depends on the installed text processing backend. See [the rating ove
 
 Learn more about the Nextcloud Ethical AI Rating [in our blog](https://nextcloud.com/blog/nextcloud-ethical-ai-rating/).
 	]]></description>
-	<version>6.0.0-alpha.7</version>
+	<version>6.0.0-alpha.8</version>
 	<licence>agpl</licence>
 	<author homepage="https://github.com/ChristophWurst">Christoph Wurst</author>
 	<author homepage="https://github.com/GretaD">GretaD</author>

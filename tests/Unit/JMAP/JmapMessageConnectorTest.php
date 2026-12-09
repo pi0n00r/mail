@@ -5,6 +5,11 @@ declare(strict_types=1);
 /**
  * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
+ * AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=mail
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/mail
+ * AI-NOTICE:Network-Service=AGPL §13 applies when this file is part of a network-exposed service
  */
 
 namespace OCA\Mail\Tests\Unit\JMAP;
@@ -139,8 +144,8 @@ final class JmapMessageConnectorTest extends TestCase {
 		$this->jmapOperationsService->method('entityDelta')
 			->with('mailbox-1', '')
 			->willReturn(['state' => 'query-state', 'additions' => ['m1', 'm2', 'm3'], 'modifications' => [], 'deletions' => []]);
-		$this->jmapOperationsService->method('entityFetchMessagePages')
-			->with('m1', 'm2', 'm3')
+		$this->jmapOperationsService->method('entityFetchMessagePagesForMailbox')
+			->with('mailbox-1', 'm1', 'm2', 'm3')
 			->willReturn($this->pages(
 				['m1' => $this->message('m1'), 'm2' => $this->message('m2')],
 				['m3' => $this->message('m3')],
@@ -176,7 +181,7 @@ final class JmapMessageConnectorTest extends TestCase {
 		$events = [];
 		$this->jmapOperationsService->method('entityDelta')
 			->willReturn(['state' => 'query-state', 'additions' => ['m1', 'm2'], 'modifications' => [], 'deletions' => []]);
-		$this->jmapOperationsService->method('entityFetchMessagePages')
+		$this->jmapOperationsService->method('entityFetchMessagePagesForMailbox')
 			->willReturnCallback(function () use (&$events): Generator {
 				$events[] = 'fetch m1';
 				yield ['m1' => $this->message('m1')];
@@ -199,7 +204,7 @@ final class JmapMessageConnectorTest extends TestCase {
 		$this->mailbox->setState('query-state');
 		$this->jmapOperationsService->method('entityDelta')
 			->willReturn(['state' => 'query-state', 'additions' => [], 'modifications' => [], 'deletions' => []]);
-		$this->jmapOperationsService->expects(self::never())->method('entityFetchMessagePages');
+		$this->jmapOperationsService->expects(self::never())->method('entityFetchMessagePagesForMailbox');
 		$this->mailboxMapper->expects(self::never())->method('update');
 
 		$result = $this->connector->syncMailbox($this->account, $this->mailbox, $this->createMock(LoggerInterface::class), 0);
@@ -213,7 +218,7 @@ final class JmapMessageConnectorTest extends TestCase {
 		$deleted->setUid(3);
 		$this->jmapOperationsService->method('entityDelta')
 			->willReturn(['state' => 'query-state-2', 'additions' => [], 'modifications' => [], 'deletions' => ['m1']]);
-		$this->jmapOperationsService->expects(self::never())->method('entityFetchMessagePages');
+		$this->jmapOperationsService->expects(self::never())->method('entityFetchMessagePagesForMailbox');
 		$this->dbMessageMapper->method('findByRemoteIds')->with($this->mailbox, ['m1'])->willReturn([$deleted]);
 		$this->dbMessageMapper->expects(self::once())->method('deleteByRemoteIds')->with($this->mailbox, 'm1');
 		$this->dbMessageMapper->expects(self::never())->method('insertBulk');
@@ -229,7 +234,7 @@ final class JmapMessageConnectorTest extends TestCase {
 	public function testSyncMailboxKeepsStoredPagesButNotStateWhenALaterPageFails(): void {
 		$this->jmapOperationsService->method('entityDelta')
 			->willReturn(['state' => 'query-state', 'additions' => ['m1', 'm2'], 'modifications' => [], 'deletions' => []]);
-		$this->jmapOperationsService->method('entityFetchMessagePages')
+		$this->jmapOperationsService->method('entityFetchMessagePagesForMailbox')
 			->willReturnCallback(function (): Generator {
 				yield ['m1' => $this->message('m1')];
 				throw new ServiceException('JMAP request failed: timeout');
@@ -245,6 +250,96 @@ final class JmapMessageConnectorTest extends TestCase {
 		} finally {
 			$this->assertNull($this->mailbox->getState());
 		}
+	}
+
+	public function testFullSnapshotReconcilesWithoutChangingExistingUids(): void {
+		$this->mailbox->setState('query-state');
+		$stale = $this->message('m1');
+		$stale->setUid(2);
+		$existing = $this->message('m2');
+		$existing->setUid(5);
+		$existing->setMessageId('<preserved@example.com>');
+		$this->jmapOperationsService->method('entityDelta')->willReturn([
+			'state' => 'email-v1:state-1',
+			'complete' => true,
+			'additions' => ['m2', 'm3'],
+			'modifications' => [],
+			'deletions' => [],
+		]);
+		$this->dbMessageMapper->method('findAllRemoteIds')->with($this->mailbox)->willReturn(['m1', 'm2']);
+		$this->jmapOperationsService->method('entityFetchMessagePagesForMailbox')
+			->with('mailbox-1', 'm2', 'm3')
+			->willReturn($this->pages(['m2' => $this->message('m2'), 'm3' => $this->message('m3')]));
+		$this->dbMessageMapper->method('findHighestUid')->willReturn(10);
+		$this->dbMessageMapper->method('findByRemoteIds')
+			->willReturnCallback(static fn (Mailbox $mailbox, array $ids): array => match ($ids) {
+				['m2', 'm3'] => [$existing],
+				['m1'] => [$stale],
+				default => [],
+			});
+		$this->dbMessageMapper->expects(self::once())->method('insertBulk')
+			->with($this->account, self::callback(static fn (Message $message): bool => $message->getRemoteId() === 'm3' && $message->getUid() === 11 && $message->getMessageId() !== null));
+		$this->dbMessageMapper->expects(self::once())->method('updateBulk')->with($this->account, true, $existing);
+		$this->dbMessageMapper->expects(self::once())->method('deleteByRemoteIds')->with($this->mailbox, 'm1');
+
+		$result = $this->connector->syncMailbox($this->account, $this->mailbox, $this->createMock(LoggerInterface::class), 0);
+
+		$this->assertSame([11], $result->new);
+		$this->assertSame([5], $result->modified);
+		$this->assertSame([2], $result->deleted);
+		$this->assertSame('<preserved@example.com>', $existing->getMessageId());
+		$this->assertSame('email-v1:state-1', $result->state);
+	}
+
+	public function testFlagOnlyChangeUpdatesCachedMessage(): void {
+		$this->mailbox->setState('email-v1:old');
+		$existing = $this->message('m1');
+		$existing->setUid(7);
+		$existing->setFlagSeen(true);
+		$remote = $this->message('m1');
+		$remote->setFlagSeen(false);
+		$this->jmapOperationsService->method('entityDelta')->willReturn([
+			'state' => 'email-v1:new',
+			'complete' => false,
+			'additions' => [],
+			'modifications' => ['m1'],
+			'deletions' => [],
+		]);
+		$this->jmapOperationsService->method('entityFetchMessagePagesForMailbox')
+			->willReturn($this->pages(['m1' => $remote]));
+		$this->dbMessageMapper->method('findByRemoteIds')->willReturn([$existing]);
+		$this->dbMessageMapper->expects(self::once())->method('updateBulk')
+			->with($this->account, true, self::callback(static fn (Message $message): bool => $message->getUid() === 7 && !$message->getFlagSeen()));
+		$this->dbMessageMapper->expects(self::never())->method('insertBulk');
+		$this->dbMessageMapper->expects(self::never())->method('deleteByRemoteIds');
+
+		$result = $this->connector->syncMailbox($this->account, $this->mailbox, $this->createMock(LoggerInterface::class), 0);
+
+		$this->assertSame([7], $result->modified);
+		$this->assertSame('email-v1:new', $result->state);
+	}
+
+	public function testChangedMessageMovedOutRemovesCachedMembership(): void {
+		$this->mailbox->setState('email-v1:old');
+		$existing = $this->message('m1');
+		$existing->setUid(7);
+		$this->jmapOperationsService->method('entityDelta')->willReturn([
+			'state' => 'email-v1:new',
+			'complete' => false,
+			'additions' => [],
+			'modifications' => ['m1'],
+			'deletions' => [],
+		]);
+		$this->jmapOperationsService->method('entityFetchMessagePagesForMailbox')
+			->willReturn($this->pages([]));
+		$this->dbMessageMapper->method('findByRemoteIds')->with($this->mailbox, ['m1'])->willReturn([$existing]);
+		$this->dbMessageMapper->expects(self::once())->method('deleteByRemoteIds')->with($this->mailbox, 'm1');
+		$this->dbMessageMapper->expects(self::never())->method('updateBulk');
+
+		$result = $this->connector->syncMailbox($this->account, $this->mailbox, $this->createMock(LoggerInterface::class), 0);
+
+		$this->assertSame([7], $result->deleted);
+		$this->assertSame('email-v1:new', $result->state);
 	}
 
 	public function testFindMessagesSearchesEveryIdentifier(): void {

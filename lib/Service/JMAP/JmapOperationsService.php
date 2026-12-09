@@ -5,6 +5,11 @@ declare(strict_types=1);
 /**
  * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
+ * AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=mail
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/mail
+ * AI-NOTICE:Network-Service=AGPL §13 applies when this file is part of a network-exposed service
  */
 
 namespace OCA\Mail\Service\JMAP;
@@ -20,7 +25,6 @@ use JmapClient\Requests\Mail\MailGet;
 use JmapClient\Requests\Mail\MailIdentityGet;
 use JmapClient\Requests\Mail\MailParameters as MailParametersRequest;
 use JmapClient\Requests\Mail\MailQuery;
-use JmapClient\Requests\Mail\MailQueryChanges;
 use JmapClient\Requests\Mail\MailSet;
 use JmapClient\Requests\Mail\MailSubmissionSet;
 use JmapClient\Requests\Quota\QuotaGet;
@@ -76,6 +80,8 @@ use Throwable;
  * }
  */
 class JmapOperationsService {
+	private const EMAIL_STATE_PREFIX = 'email-v1:';
+	private const MAX_CHANGE_PAGES = 100;
 	protected Client $dataStore;
 	protected ?string $dataAccount = null;
 
@@ -630,156 +636,98 @@ class JmapOperationsService {
 		return $extant;
 	}
 
+
 	/**
-	 * Delta for entities in remote storage
+	 * Return a mailbox delta using Email/changes, which includes keyword and
+	 * mailbox membership updates. Query states only track ordered query results
+	 * and cannot be used to detect read or flag changes.
 	 *
-	 * @param string|null $location optional remote location constraint (e.g. remote collection identifier)
-	 * @param string $state state identifier to compare against
+	 * An old query state or an expired Email state is reconciled against a full
+	 * Email/query result. The Email/get state is captured first so concurrent
+	 * changes are replayed on the next sync.
 	 *
-	 * @return array{state:string, additions:array<int, string>, modifications:array<int, string>, deletions:array<int, string>}
+	 * @return array{state:string, complete:bool, additions:list<string>, modifications:list<string>, deletions:list<string>}
 	 */
 	public function entityDelta(?string $location, string $state): array {
-		// if no state is given, return all entities as additions
-		if (empty($state)) {
-			$results = $this->entityIdentifiers($location);
-			return [
-				'state' => $results['state'],
-				'additions' => $results['list'],
-				'modifications' => [],
-				'deletions' => [],
-			];
+		if (!str_starts_with($state, self::EMAIL_STATE_PREFIX)) {
+			return $this->entitySnapshot($location);
 		}
-		// if location is given, perform delta for specific collection, otherwise perform delta for all collections
-		if (empty($location)) {
-			return $this->entityDeltaDefault($state);
-		} else {
-			return $this->entityDeltaSpecific($location, $state);
-		}
-	}
 
-	/**
-	 * Delta of changes for specific collection in remote storage
-	 *
-	 * @param string|null $location optional remote location constraint (e.g. remote collection identifier)
-	 * @param string $state state identifier to compare against
-	 *
-	 * @return array{state:string, additions:array<int, string>, modifications:array<int, string>, deletions:array<int, string>}
-	 */
-	public function entityDeltaSpecific(?string $location, string $state): array {
-		// construct set request
-		$r0 = new MailQueryChanges($this->account());
-		// set location constraint
-		if (!empty($location)) {
-			$r0->filter()->in($location);
+		$since = substr($state, strlen(self::EMAIL_STATE_PREFIX));
+		if ($since === '') {
+			return $this->entitySnapshot($location);
 		}
-		// set state constraint
-		if (!empty($state)) {
-			$r0->state($state);
-		} else {
-			$r0->state('0');
-		}
-		// transceive
-		$bundle = $this->transceive([$r0]);
-		// extract response
-		$response = $bundle->first();
-		// check for command error
-		if ($response instanceof ResponseException) {
-			if ($response->type() === 'unknownMethod') {
-				throw new JmapUnknownMethod($response->description(), 1);
-			} else {
+
+		$created = [];
+		$updated = [];
+		$deleted = [];
+		for ($page = 0; $page < self::MAX_CHANGE_PAGES; $page++) {
+			$request = new MailChanges($this->account());
+			$request->state($since);
+			$response = $this->transceive([$request])->first();
+			if ($response instanceof ResponseException) {
+				if ($response->type() === 'cannotCalculateChanges') {
+					return $this->entitySnapshot($location);
+				}
+				if ($response->type() === 'unknownMethod') {
+					throw new JmapUnknownMethod($response->description(), 1);
+				}
 				throw new ServiceException($response->type() . ': ' . $response->description(), 1);
 			}
+			if (!$response instanceof \JmapClient\Responses\Mail\MailChanges) {
+				throw new ServiceException('Unexpected Email/changes response', 1);
+			}
+			$next = $response->stateNew();
+			if ($next === '' || ($response->hasMore() && $next === $since)) {
+				throw new ServiceException('Email/changes did not advance its state', 1);
+			}
+			$created = array_merge($created, $response->created());
+			$updated = array_merge($updated, $response->updated());
+			$deleted = array_merge($deleted, $response->deleted());
+			if (!$response->hasMore()) {
+				return [
+					'state' => self::EMAIL_STATE_PREFIX . $next,
+					'complete' => false,
+					'additions' => array_values(array_unique($created)),
+					'modifications' => array_values(array_unique($updated)),
+					'deletions' => array_values(array_unique($deleted)),
+				];
+			}
+			$since = $next;
 		}
-		return $this->constructDeltaResult(
-			$response->stateNew(),
-			$response->added(),
-			$response->removed(),
-		);
+		throw new ServiceException('Email/changes exceeded the page limit', 1);
 	}
 
 	/**
-	 * Delta of changes for all collections in remote storage
+	 * Capture a complete mailbox view after an unavailable change history.
 	 *
-	 * @param string $state state identifier to compare against
-	 *
-	 * @return array{state:string, additions:array<int, string>, modifications:array<int, string>, deletions:array<int, string>}
+	 * @return array{state:string, complete:bool, additions:list<string>, modifications:list<string>, deletions:list<string>}
 	 */
-	public function entityDeltaDefault(string $state): array {
-		// construct set request
-		$r0 = new MailChanges($this->account());
-		if (!empty($state)) {
-			$r0->state($state);
-		} else {
-			$r0->state('');
-		}
-		// transceive
-		$bundle = $this->transceive([$r0]);
-		// extract response
-		$response = $bundle->first();
-		// check for command error
-		if ($response instanceof ResponseException) {
-			if ($response->type() === 'unknownMethod') {
-				throw new JmapUnknownMethod($response->description(), 1);
-			} else {
-				throw new ServiceException($response->type() . ': ' . $response->description(), 1);
-			}
-		}
-
-		return $this->constructDeltaResult(
-			$response->stateNew(),
-			$response->added(),
-			$response->removed(),
-		);
-	}
-
-	/**
-	 * Construct delta result from added and removed entries
-	 *
-	 * @param string $state state identifier to return in result
-	 * @param array<int, mixed> $added entries that were added
-	 * @param array<int, mixed> $removed entries that were removed
-	 *
-	 * @return array{state:string, additions:array<int, string>, modifications:array<int, string>, deletions:array<int, string>}
-	 */
-	private function constructDeltaResult(string $state, array $added, array $removed): array {
-		// extract/flatten ids from added and removed entries
-		$extractIds = static function (array $entries): array {
-			$ids = [];
-			foreach ($entries as $entry) {
-				if (is_string($entry) && $entry !== '') {
-					$ids[] = $entry;
-					continue;
-				}
-
-				$id = is_array($entry) ? ($entry['id'] ?? null) : null;
-				if (is_string($id) && $id !== '') {
-					$ids[] = $id;
-				}
-			}
-
-			return array_values(array_unique($ids));
-		};
-		$addedIds = $extractIds($added);
-		$removedIds = $extractIds($removed);
-		// entries that are both in added and removed are considered modified
-		$modifiedIds = array_values(array_intersect($addedIds, $removedIds));
-		$modifiedIdMap = array_fill_keys($modifiedIds, true);
-		// entries that are only in added are considered additions, entries that are only in removed are considered deletions
-		$additionIds = array_values(array_filter(
-			$addedIds,
-			static fn (string $id): bool => !isset($modifiedIdMap[$id]),
-		));
-		$deletionIds = array_values(array_filter(
-			$removedIds,
-			static fn (string $id): bool => !isset($modifiedIdMap[$id]),
-		));
-
+	private function entitySnapshot(?string $location): array {
+		$state = $this->entityState();
+		$results = $this->entityIdentifiers($location);
 		return [
-			'state' => $state,
-			'additions' => $additionIds,
-			'modifications' => $modifiedIds,
-			'deletions' => $deletionIds,
+			'state' => self::EMAIL_STATE_PREFIX . $state,
+			'complete' => true,
+			'additions' => $results['list'],
+			'modifications' => [],
+			'deletions' => [],
 		];
+	}
+
+	/** Read the account Email state without transferring its messages. */
+	private function entityState(): string {
+		$request = new MailGet($this->account());
+		$request->target();
+		$request->property('id');
+		$response = $this->transceive([$request])->first();
+		if ($response instanceof ResponseException) {
+			throw new ServiceException($response->type() . ': ' . $response->description(), 1);
+		}
+		if (!$response instanceof \JmapClient\Responses\Mail\MailGet || $response->state() === '') {
+			throw new ServiceException('Email/get did not return a state', 1);
+		}
+		return $response->state();
 	}
 
 	/**
@@ -796,6 +744,26 @@ class JmapOperationsService {
 			$list = [];
 			foreach ($page as $id => $entry) {
 				$list[$id] = $this->jmapMessageAdapter->convertToDatabaseMessage($entry);
+			}
+			yield $list;
+		}
+	}
+
+
+	/**
+	 * Fetch current messages that still belong to a mailbox. A changed Email
+	 * outside this mailbox is intentionally absent so the connector can remove
+	 * its cached membership without treating it as a new message.
+	 *
+	 * @return Generator<int, array<string, Message>>
+	 */
+	public function entityFetchMessagePagesForMailbox(string $location, string ...$identifiers): Generator {
+		foreach ($this->entityFetchNativePages(...$identifiers) as $page) {
+			$list = [];
+			foreach ($page as $id => $entry) {
+				if (in_array($location, $entry->in(), true)) {
+					$list[$id] = $this->jmapMessageAdapter->convertToDatabaseMessage($entry);
+				}
 			}
 			yield $list;
 		}
