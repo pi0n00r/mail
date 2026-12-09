@@ -82,8 +82,8 @@
 					v-model="protocol"
 					:label="t('mail', 'Mail server protocol')"
 					hideLabel>
-					<NcRadioGroupButton :label="t('mail', 'IMAP/SMTP')" value="imap" :disabled="loading" />
 					<NcRadioGroupButton :label="t('mail', 'JMAP')" value="jmap" :disabled="loading" />
+					<NcRadioGroupButton :label="t('mail', 'IMAP/SMTP')" value="imap" :disabled="loading" />
 				</NcRadioGroup>
 
 				<AccountFormJmap

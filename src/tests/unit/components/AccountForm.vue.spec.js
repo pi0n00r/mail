@@ -110,8 +110,10 @@ describe('AccountForm', () => {
 	describe('rate limited login', () => {
 		const hint = 'Too many failed login attempts with these credentials. Please check them or try again later.'
 
-		beforeEach(() => {
+		beforeEach(async () => {
 			view.vm.mode = 'manual'
+			await view.vm.$nextTick()
+			view.vm.protocol = 'imap'
 			Object.assign(view.vm.imapConfig, {
 				imapHost: 'imap.tom.turbo',
 				imapPort: 993,
