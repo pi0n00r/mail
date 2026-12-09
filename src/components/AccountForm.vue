@@ -1,4 +1,12 @@
 <!--
+AI-NOTICE:Schema-Version=0.1
+AI-NOTICE:License=AGPL-3.0-or-later
+AI-NOTICE:Project=Nextcloud Mail
+AI-NOTICE:Repository=https://github.com/pi0n00r/mail
+AI-NOTICE:Derivative=nextcloud/mail
+AI-NOTICE:Network-Service=AGPL Section 13 applies
+-->
+<!--
   - SPDX-FileCopyrightText: 2018 Nextcloud GmbH and Nextcloud contributors
   - SPDX-License-Identifier: AGPL-3.0-or-later
 -->
@@ -82,8 +90,8 @@
 					v-model="protocol"
 					:label="t('mail', 'Mail server protocol')"
 					hideLabel>
-					<NcRadioGroupButton :label="t('mail', 'IMAP/SMTP')" value="imap" :disabled="loading" />
 					<NcRadioGroupButton :label="t('mail', 'JMAP')" value="jmap" :disabled="loading" />
+					<NcRadioGroupButton :label="t('mail', 'IMAP/SMTP')" value="imap" :disabled="loading" />
 				</NcRadioGroup>
 
 				<AccountFormJmap
@@ -277,6 +285,7 @@ export default {
 			discoveryProgress: null,
 			discoveryController: null,
 			discoveryChoices: [],
+			discoveredProtocol: false,
 			resolveDiscoveryChoice: null,
 			password: '',
 			oidcProviders: loadOidcProviders(),
@@ -429,6 +438,10 @@ export default {
 					return
 				}
 
+				if (this.isSetup && !this.discoveredProtocol) {
+					this.protocol = PROTOCOL_JMAP
+				}
+
 				// IMAP
 				if (this.imapConfig.imapUser === '') {
 					this.imapConfig.imapUser = this.emailAddress
@@ -574,6 +587,7 @@ export default {
 		},
 
 		applyCandidate(candidate) {
+			this.discoveredProtocol = true
 			if (candidate.protocol === PROTOCOL_JMAP) {
 				this.protocol = PROTOCOL_JMAP
 				this.jmapConfig = toJmapServerConfig(candidate.jmap, this.autoConfig.password)

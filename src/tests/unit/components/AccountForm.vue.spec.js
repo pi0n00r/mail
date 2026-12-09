@@ -1,3 +1,9 @@
+// AI-NOTICE:Schema-Version=0.1
+// AI-NOTICE:License=AGPL-3.0-or-later
+// AI-NOTICE:Project=Nextcloud Mail
+// AI-NOTICE:Repository=https://github.com/pi0n00r/mail
+// AI-NOTICE:Derivative=nextcloud/mail
+// AI-NOTICE:Network-Service=AGPL Section 13 applies
 /**
  * SPDX-FileCopyrightText: 2022 Nextcloud GmbH and Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -110,8 +116,10 @@ describe('AccountForm', () => {
 	describe('rate limited login', () => {
 		const hint = 'Too many failed login attempts with these credentials. Please check them or try again later.'
 
-		beforeEach(() => {
+		beforeEach(async () => {
 			view.vm.mode = 'manual'
+			await view.vm.$nextTick()
+			view.vm.protocol = 'imap'
 			Object.assign(view.vm.imapConfig, {
 				imapHost: 'imap.tom.turbo',
 				imapPort: 993,
@@ -176,6 +184,20 @@ describe('AccountForm with JMAP', () => {
 		store = useMainStore()
 		store.googleOauthUrl = undefined
 		store.microsoftOauthUrl = undefined
+	})
+
+	it('defaults new manual setup to JMAP and leaves IMAP selectable', async () => {
+		const view = mount()
+		view.vm.mode = 'manual'
+		await view.vm.$nextTick()
+
+		expect(view.vm.isJmap).toBe(true)
+		expect(view.findComponent({ name: 'AccountFormJmap' }).exists()).toBe(true)
+
+		view.vm.protocol = 'imap'
+		await view.vm.$nextTick()
+
+		expect(view.findComponent({ name: 'AccountFormImap' }).exists()).toBe(true)
 	})
 
 	it('creates a JMAP account without SMTP settings', async () => {
@@ -393,6 +415,18 @@ describe('AccountForm auto discovery', () => {
 		expect(view.vm.protocol).toBe('jmap')
 		expect(view.vm.jmapConfig.host).toBe('jmap.tom.turbo')
 		expect(view.vm.feedback).toBe('JMAP username or password is wrong')
+	})
+
+	it('keeps a discovered IMAP configuration when connection falls back to manual', async () => {
+		discovers(imapEvent)
+		vi.spyOn(store, 'startAccountSetup').mockRejectedValueOnce(connectionFailure('IMAP'))
+		const view = mount()
+
+		await view.vm.onSubmit()
+
+		expect(view.vm.mode).toBe('manual')
+		expect(view.vm.protocol).toBe('imap')
+		expect(view.vm.imapConfig.imapHost).toBe('imap.tom.turbo')
 	})
 
 	it('stays in auto mode after an unrelated error', async () => {
