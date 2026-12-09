@@ -277,6 +277,7 @@ export default {
 			discoveryProgress: null,
 			discoveryController: null,
 			discoveryChoices: [],
+			discoveredProtocol: false,
 			resolveDiscoveryChoice: null,
 			password: '',
 			oidcProviders: loadOidcProviders(),
@@ -429,6 +430,10 @@ export default {
 					return
 				}
 
+				if (this.isSetup && !this.discoveredProtocol) {
+					this.protocol = PROTOCOL_JMAP
+				}
+
 				// IMAP
 				if (this.imapConfig.imapUser === '') {
 					this.imapConfig.imapUser = this.emailAddress
@@ -574,6 +579,7 @@ export default {
 		},
 
 		applyCandidate(candidate) {
+			this.discoveredProtocol = true
 			if (candidate.protocol === PROTOCOL_JMAP) {
 				this.protocol = PROTOCOL_JMAP
 				this.jmapConfig = toJmapServerConfig(candidate.jmap, this.autoConfig.password)

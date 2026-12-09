@@ -178,6 +178,20 @@ describe('AccountForm with JMAP', () => {
 		store.microsoftOauthUrl = undefined
 	})
 
+	it('defaults new manual setup to JMAP and leaves IMAP selectable', async () => {
+		const view = mount()
+		view.vm.mode = 'manual'
+		await view.vm.$nextTick()
+
+		expect(view.vm.isJmap).toBe(true)
+		expect(view.findComponent({ name: 'AccountFormJmap' }).exists()).toBe(true)
+
+		view.vm.protocol = 'imap'
+		await view.vm.$nextTick()
+
+		expect(view.findComponent({ name: 'AccountFormImap' }).exists()).toBe(true)
+	})
+
 	it('creates a JMAP account without SMTP settings', async () => {
 		const account = { id: 7, emailAddress: 'tom@tom.turbo' }
 		vi.spyOn(store, 'startAccountSetup').mockResolvedValue(account)
@@ -393,6 +407,18 @@ describe('AccountForm auto discovery', () => {
 		expect(view.vm.protocol).toBe('jmap')
 		expect(view.vm.jmapConfig.host).toBe('jmap.tom.turbo')
 		expect(view.vm.feedback).toBe('JMAP username or password is wrong')
+	})
+
+	it('keeps a discovered IMAP configuration when connection falls back to manual', async () => {
+		discovers(imapEvent)
+		vi.spyOn(store, 'startAccountSetup').mockRejectedValueOnce(connectionFailure('IMAP'))
+		const view = mount()
+
+		await view.vm.onSubmit()
+
+		expect(view.vm.mode).toBe('manual')
+		expect(view.vm.protocol).toBe('imap')
+		expect(view.vm.imapConfig.imapHost).toBe('imap.tom.turbo')
 	})
 
 	it('stays in auto mode after an unrelated error', async () => {
