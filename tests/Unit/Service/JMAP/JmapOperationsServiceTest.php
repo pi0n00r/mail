@@ -5,6 +5,11 @@ declare(strict_types=1);
 /**
  * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
+ * AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=mail
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/mail
+ * AI-NOTICE:Network-Service=AGPL §13 applies when this file is part of a network-exposed service
  */
 
 namespace OCA\Mail\Tests\Unit\Service\JMAP;
@@ -12,6 +17,7 @@ namespace OCA\Mail\Tests\Unit\Service\JMAP;
 use ChristophWurst\Nextcloud\Testing\TestCase;
 use JmapClient\Client;
 use JmapClient\Enums\Mail\MailKeyword;
+use JmapClient\Requests\Mail\MailGet;
 use JmapClient\Requests\Mail\MailParameters as MailParametersRequest;
 use JmapClient\Requests\Mail\MailQuery;
 use JmapClient\Requests\Quota\QuotaGet;
@@ -737,16 +743,68 @@ final class JmapOperationsServiceTest extends TestCase {
 		$ids = $this->remoteIds(600);
 		$this->dataStore->method('sessionStatus')->willReturn(true);
 		$this->dataStore->method('perform')
-			->willReturnCallback(fn (array $commands) => $this->queryResponse($ids, $commands[0]));
+			->willReturnCallback(fn (array $commands) => $commands[0] instanceof MailGet
+				? $this->getResponse([])
+				: $this->queryResponse($ids, $commands[0]));
 
 		$delta = $this->service->entityDelta('mailbox-1', '');
 
 		$this->assertSame([
-			'state' => 'query-state',
+			'state' => 'email-v1:state-1',
+			'complete' => true,
 			'additions' => $ids,
 			'modifications' => [],
 			'deletions' => [],
 		], $delta);
+	}
+
+	public function testEntityDeltaUsesEmailChangesForFlagOnlyUpdate(): void {
+		$this->dataStore->method('sessionStatus')->willReturn(true);
+		$this->dataStore->method('perform')->willReturnCallback(static function (array $commands): ResponseBundle {
+			$request = $commands[0];
+			return new ResponseBundle(['methodResponses' => [
+				['Email/changes', [
+					'oldState' => 'old',
+					'newState' => 'new',
+					'hasMoreChanges' => false,
+					'created' => [],
+					'updated' => ['m1'],
+					'destroyed' => [],
+				], $request->getIdentifier()],
+			]]);
+		});
+
+		$this->assertSame([
+			'state' => 'email-v1:new',
+			'complete' => false,
+			'additions' => [],
+			'modifications' => ['m1'],
+			'deletions' => [],
+		], $this->service->entityDelta('mailbox-1', 'email-v1:old'));
+	}
+
+	public function testEntityDeltaFallsBackToFullQueryWhenChangesExpire(): void {
+		$this->dataStore->method('sessionStatus')->willReturn(true);
+		$this->dataStore->method('perform')->willReturnCallback(function (array $commands): ResponseBundle {
+			$request = $commands[0];
+			if ($request instanceof MailGet) {
+				return $this->getResponse([]);
+			}
+			if ($request instanceof MailQuery) {
+				return $this->queryResponse(['m2'], $request);
+			}
+			return new ResponseBundle(['methodResponses' => [
+				['error', ['type' => 'cannotCalculateChanges'], $request->getIdentifier()],
+			]]);
+		});
+
+		$this->assertSame([
+			'state' => 'email-v1:state-1',
+			'complete' => true,
+			'additions' => ['m2'],
+			'modifications' => [],
+			'deletions' => [],
+		], $this->service->entityDelta('mailbox-1', 'email-v1:old'));
 	}
 
 	public function testEntityIdentifiersThrowsUnknownMethod(): void {
@@ -761,6 +819,35 @@ final class JmapOperationsServiceTest extends TestCase {
 		$this->expectExceptionMessage('no query');
 
 		$this->service->entityIdentifiers('mailbox-1');
+	}
+
+	public function testMailboxFetchOmitsChangedMessageThatMovedOut(): void {
+		$this->dataStore->method('sessionStatus')->willReturn(true);
+		$this->dataStore->method('sessionData')->willReturn(new Session([
+			'capabilities' => ['urn:ietf:params:jmap:core' => ['maxObjectsInGet' => 2]],
+		]));
+		$this->dataStore->method('perform')->willReturnCallback(static function (array $commands): ResponseBundle {
+			return new ResponseBundle(['methodResponses' => [
+				['Email/get', [
+					'state' => 'state-2',
+					'list' => [
+						['id' => 'm1', 'mailboxIds' => ['mailbox-1' => true]],
+						['id' => 'm2', 'mailboxIds' => ['mailbox-2' => true]],
+					],
+					'notFound' => [],
+				], $commands[0]->getIdentifier()],
+			]]);
+		});
+		$this->jmapMessageAdapter->expects(self::once())->method('convertToDatabaseMessage')
+			->willReturnCallback(static function (MailParametersResponse $entry): Message {
+				$message = new Message();
+				$message->setRemoteId($entry->id());
+				return $message;
+			});
+
+		$pages = iterator_to_array($this->service->entityFetchMessagePagesForMailbox('mailbox-1', 'm1', 'm2'), false);
+
+		$this->assertSame(['m1'], array_keys($pages[0]));
 	}
 
 	public function testEntityFetchMessagePagesFetchesWithinTheServerLimit(): void {

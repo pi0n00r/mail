@@ -5,6 +5,11 @@ declare(strict_types=1);
 /**
  * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
+ * AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=mail
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/mail
+ * AI-NOTICE:Network-Service=AGPL §13 applies when this file is part of a network-exposed service
  */
 
 namespace OCA\Mail\JMAP;
@@ -68,31 +73,27 @@ class JmapMessageConnector implements IMessageConnector {
 		// fetch delta from remote store
 		$this->jmapOperationsService->connect($account);
 		$delta = $this->jmapOperationsService->entityDelta($mailbox->getRemoteId(), $mailbox->getState() ?? '');
-		if ($delta['state'] === $mailbox->getState()) {
+		$complete = $delta['complete'] ?? false;
+		if (!$complete && $delta['state'] === $mailbox->getState()
+			&& $delta['additions'] === [] && $delta['modifications'] === [] && $delta['deletions'] === []) {
 			return new SyncResult(state: $mailbox->getState());
 		}
 
 		$addedUids = [];
 		$modifiedUids = [];
 		$deletedUids = [];
-
-		// update local store - deletions
-		if (isset($delta['deletions']) && $delta['deletions'] !== []) {
-			$deletedMessages = $this->dbMessageMapper->findByRemoteIds($mailbox, $delta['deletions']);
-			foreach ($deletedMessages as $key => $message) {
-				$deletedUids[] = $message->getUid();
-				unset($deletedMessages[$key]);
-			}
-			$this->dbMessageMapper->deleteByRemoteIds($mailbox, ...$delta['deletions']);
-		}
-
-		$deltaIds = array_values(array_unique(array_merge($delta['additions'] ?? [], $delta['modifications'] ?? [])));
-		$pages = $deltaIds === [] ? [] : $this->jmapOperationsService->entityFetchMessagePages(...$deltaIds);
-
+		$cachedIds = $complete ? $this->dbMessageMapper->findAllRemoteIds($mailbox) : [];
+		$deltaIds = array_values(array_unique(array_merge($delta['additions'], $delta['modifications'])));
+		$pages = $deltaIds === [] ? [] : $this->jmapOperationsService->entityFetchMessagePagesForMailbox($mailbox->getRemoteId(), ...$deltaIds);
+		$fetchedIds = [];
 		$nextUid = ($this->dbMessageMapper->findHighestUid($mailbox) ?? 0) + 1;
 
 		foreach ($pages as $remoteMessages) {
+			if ($remoteMessages === []) {
+				continue;
+			}
 			$remoteIds = array_map(static fn (int|string $remoteId): string => (string)$remoteId, array_keys($remoteMessages));
+			$fetchedIds = array_merge($fetchedIds, $remoteIds);
 			$localMessages = $this->dbMessageMapper->findByRemoteIds($mailbox, $remoteIds);
 			$localMessages = $this->mapMessagesByRemoteId(...$localMessages);
 			$addedMessages = [];
@@ -100,6 +101,12 @@ class JmapMessageConnector implements IMessageConnector {
 
 			foreach ($remoteMessages as $remoteId => $remoteMessage) {
 				$localMessage = $localMessages[$remoteId] ?? null;
+				if ($remoteMessage->getMessageId() === null) {
+				// Drafts may lack a Message-ID. Keep an existing generated ID, or
+				// derive one from this account and JMAP ID for stable tag grouping.
+				$remoteMessage->setMessageId($localMessage?->getMessageId()
+					?? sprintf('<jmap-%d-%s@nextcloud-mail-generated>', $account->getId(), hash('sha256', $remoteId)));
+				}
 				$uid = $localMessage?->getUid() ?? $nextUid++;
 				if ($localMessage !== null) {
 					$modifiedUids[] = $uid;
@@ -118,6 +125,18 @@ class JmapMessageConnector implements IMessageConnector {
 			if ($modifiedMessages !== []) {
 				$this->dbMessageMapper->updateBulk($account, true, ...$modifiedMessages);
 			}
+		}
+
+		$deleteIds = $complete
+			? array_diff($cachedIds, $fetchedIds)
+			: array_diff(array_unique(array_merge($delta['deletions'], $deltaIds)), $fetchedIds);
+		$deleteIds = array_values(array_unique($deleteIds));
+		if ($deleteIds !== []) {
+			$deletedMessages = $this->dbMessageMapper->findByRemoteIds($mailbox, $deleteIds);
+			foreach ($deletedMessages as $message) {
+				$deletedUids[] = $message->getUid();
+			}
+			$this->dbMessageMapper->deleteByRemoteIds($mailbox, ...$deleteIds);
 		}
 
 		$mailbox->setState($delta['state']);

@@ -5,6 +5,11 @@ declare(strict_types=1);
 /**
  * SPDX-FileCopyrightText: 2019 Nextcloud GmbH and Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
+ * AI-NOTICE:Schema-Version=0.1
+ * AI-NOTICE:License=AGPL-3.0-or-later
+ * AI-NOTICE:Project=mail
+ * AI-NOTICE:Repository=https://github.com/pi0n00r/mail
+ * AI-NOTICE:Network-Service=AGPL §13 applies when this file is part of a network-exposed service
  */
 
 namespace OCA\Mail\Db;
@@ -751,6 +756,34 @@ class MessageMapper extends QBMapper {
 				$deleteMessagesQuery->executeStatement();
 			}, $this->db);
 		}
+	}
+
+	/**
+	 * Return only remote identifiers cached for one mailbox. A JMAP full
+	 * reconciliation needs this set without loading every message and recipient.
+	 *
+	 * @return list<string>
+	 */
+	public function findAllRemoteIds(Mailbox $mailbox): array {
+		$query = $this->db->getQueryBuilder();
+		$query->select('remote_id')
+			->from($this->getTableName())
+			->where($query->expr()->eq(
+				'mailbox_id',
+				$query->createNamedParameter($mailbox->getId(), IQueryBuilder::PARAM_INT),
+				IQueryBuilder::PARAM_INT,
+			));
+
+		$result = $query->executeQuery();
+		$ids = [];
+		while (($row = $result->fetch()) !== false) {
+			$remoteId = $row['remote_id'] ?? null;
+			if (is_string($remoteId) && $remoteId !== '') {
+				$ids[] = $remoteId;
+			}
+		}
+		$result->closeCursor();
+		return $ids;
 	}
 
 	/**
